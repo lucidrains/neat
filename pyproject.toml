@@ -60,7 +60,7 @@ packages = ["neat"]
 version = { attr = "neat.__version__" }
 
 [tool.setuptools.package-data]
-neat = ["*.nim"]
+neat = ["*.nim", "*.nimble"]
 
 [tool.pytest.ini_options]
 pythonpath = [
