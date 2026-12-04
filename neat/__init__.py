@@ -1,5 +1,5 @@
 # single source of truth for the version - bump with `just bump <version>`
-__version__ = "0.0.17"
+__version__ = "0.0.18"
 
 from neat.neat import (
     NEAT,
@@ -7,6 +7,7 @@ from neat.neat import (
     Network,
     behavior_clone,
     TaskRouter,
+    set_seed,
     get_population_connection_costs,
     get_population_modularity_q
 )

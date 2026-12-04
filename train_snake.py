@@ -413,7 +413,7 @@ def train(
 
     # set up population
 
-    dim_state = 3 * 16 + 4 # 3 channels (food, head, body) + 4-dim direction one-hot
+    dim_state = 3 * grid_size * grid_size + 4 # 3 channels (food, head, body) + 4-dim direction one-hot
     num_actions = 4
 
     population = NEAT(

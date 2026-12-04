@@ -15,5 +15,5 @@ uv pip install '.[test]' --system
 
 # nim dep
 
-choosenim 2.2.4
+choosenim 2.2.10
 nimble install

@@ -114,3 +114,57 @@ def test_frozen_neat_keeps_memory_zero():
     obs = np.zeros((4, 3), dtype = np.float32)
     assert neat.observe_transition(obs, obs + 1.0) is None
     assert torch.all(neat.memory.memory == 0.0)
+
+
+def test_analytical_gradient_matches_autograd():
+    pc = PredictiveCodingMemory(4, pop_size = 5, num_memory = 3, lr = 0.1, seed = 7)
+    obs = torch.randn(5, 4)
+    next_obs = obs + torch.randn(5, 4) * 0.5
+    dones = torch.tensor([False, True, False, False, True])
+
+    # reference autograd step
+    mem_ref = pc.memory.detach().clone().requires_grad_(True)
+    valid = ~dones
+    err_ref = (next_obs - obs) - mem_ref @ pc.weights.t()
+    loss_ref = err_ref[valid].square().sum(dim = -1).mean()
+    loss_ref.backward()
+    with torch.no_grad():
+        expected = mem_ref - pc.lr * mem_ref.grad.clamp(-1.0, 1.0)
+        expected[~valid] = 0.0
+        expected = expected.clamp(-5.0, 5.0)
+
+    loss = pc.update(obs, next_obs, dones = dones)
+    assert np.isclose(loss, loss_ref.item(), atol = 1e-6)
+    assert torch.allclose(pc.memory, expected, atol = 1e-6)
+
+
+def test_update_works_under_no_grad_and_inference_mode():
+    pop = BaldwinNEAT(3, 4, 2, pop_size = 4, num_memory = 2, memory_seed = 0)
+    obs = np.zeros((4, 3), dtype = np.float32)
+
+    with torch.no_grad():
+        loss = pop.observe_transition(obs, obs + 0.5)
+    assert loss is not None and torch.any(pop.memory.memory != 0.0)
+
+    pop.reset_episode()
+    with torch.inference_mode():
+        loss = pop.observe_transition(obs, obs + 0.5)
+    assert loss is not None and torch.any(pop.memory.memory != 0.0)
+
+
+def test_single_obs_update_and_negative_index():
+    pop = BaldwinNEAT(3, 4, 2, pop_size = 4, num_memory = 2, memory_seed = 0)
+    x = np.ones(3, dtype = np.float32)
+
+    loss = pop.observe_transition(x, x + 0.5, indices = [2])
+    assert loss is not None
+    assert torch.all(pop.memory.memory[0] == 0.0)
+    assert torch.any(pop.memory.memory[2] != 0.0)
+
+    np.testing.assert_allclose(pop.single_forward(-1, x), pop.single_forward(3, x))
+
+    # 1d torch observations match numpy for None, int, and list indices
+    xt = torch.from_numpy(x)
+    for idx in (None, 2, [2]):
+        np.testing.assert_allclose(pop.memory.observe(xt, indices = idx).numpy(), pop.memory.observe(x, indices = idx))
+

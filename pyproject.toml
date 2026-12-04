@@ -27,6 +27,7 @@ dependencies = [
     "nimporter-plus>=0.0.10",
     "numpy",
     "setuptools",
+    "torch",
     "torch-einops-utils",
     "tqdm"
 ]

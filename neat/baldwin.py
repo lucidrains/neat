@@ -1,23 +1,20 @@
 """Baldwinian NEAT: fixed predictor + gradient-updated memory nodes.
 
     delta_hat = W @ m          # W frozen
-    m <- m - lr * dL/dm        # only m is a leaf
+    m <- m - lr * dL/dm        # only m is updated
     controller sees [x, m]
 """
 
 from __future__ import annotations
 
+import numpy as np
 import torch
 
-from neat.neat import NEAT
-
-
-def exists(v):
-    return v is not None
+from neat.neat import NEAT, exists
 
 
 class PredictiveCodingMemory:
-    """A handful of gradient-updated memory nodes and a fixed linear predictor."""
+    """Gradient-updated memory nodes paired with a fixed linear predictor."""
 
     def __init__(
         self,
@@ -41,7 +38,7 @@ class PredictiveCodingMemory:
         if exists(seed):
             generator.manual_seed(seed)
 
-        self.weights = torch.randn(dim, num_memory, generator = generator) / num_memory ** 0.5
+        self.weights = torch.randn(dim, num_memory, generator = generator) / (num_memory ** 0.5)
         self.memory = torch.zeros(pop_size, num_memory)
 
     @property
@@ -55,60 +52,81 @@ class PredictiveCodingMemory:
         self.ttt = bool(enabled)
 
     def observe(self, obs, indices = None):
-        was_numpy = not torch.is_tensor(obs)
-        obs = torch.as_tensor(obs, dtype = torch.float32)
-
-        single = obs.ndim == 1
-        if single:
-            obs = obs[None]
-
         memory = self.memory[indices] if exists(indices) else self.memory
-        out = torch.cat((obs, memory), dim = -1)
 
-        if single:
-            out = out[0]
+        if not torch.is_tensor(obs):
+            obs_np = np.asarray(obs, dtype = np.float32)
+            mem_np = memory.numpy()
+            if obs_np.ndim == 1 and mem_np.ndim == 2:
+                mem_np = mem_np[0]
+            return np.concatenate((obs_np, mem_np), axis = -1)
 
-        return out.cpu().numpy() if was_numpy else out
+        obs_t = obs.to(dtype = torch.float32)
+        if obs_t.ndim == 1 and memory.ndim == 2:
+            memory = memory[0]
+        return torch.cat((obs_t, memory.to(device = obs_t.device)), dim = -1)
 
-    def update(self, obs, next_obs, dones = None) -> float | None:
+    @torch.no_grad()
+    def update(self, obs, next_obs, dones = None, indices = None) -> float | None:
         if not self.ttt or self.lr <= 0.0:
             return None
 
-        obs = torch.as_tensor(obs, dtype = torch.float32)
-        next_obs = torch.as_tensor(next_obs, dtype = torch.float32)
+        device = self.weights.device
+        obs_t = torch.as_tensor(obs, dtype = torch.float32, device = device)
+        next_obs_t = torch.as_tensor(next_obs, dtype = torch.float32, device = device)
 
-        if obs.ndim == 1:
-            obs, next_obs = obs[None], next_obs[None]
+        single = obs_t.ndim == 1
+        if single:
+            obs_t, next_obs_t = obs_t[None], next_obs_t[None]
 
-        valid = ~torch.as_tensor(dones).bool() if exists(dones) else torch.ones(len(obs), dtype = torch.bool)
+        if exists(indices):
+            memory = self.memory[indices]
+        elif single and self.pop_size > 1:
+            indices = [0]
+            memory = self.memory[indices]
+        else:
+            memory = self.memory
+
+        if exists(dones):
+            valid = ~torch.as_tensor(dones, device = device).bool()
+            if valid.ndim == 0:
+                valid = valid[None]
+        else:
+            valid = torch.ones(len(obs_t), dtype = torch.bool, device = device)
+
         if not valid.any():
             return None
 
-        delta = (next_obs - obs).detach()
-        memory = self.memory.detach().clone().requires_grad_(True)
-
+        delta = next_obs_t - obs_t
         error = delta - memory @ self.weights.t()
-        loss = error[valid].square().sum(dim = -1).mean()
-        loss.backward()
 
-        with torch.no_grad():
-            grad = memory.grad if exists(memory.grad) else torch.zeros_like(memory)
-            memory = memory.detach() - self.lr * grad.clamp(-1.0, 1.0)
-            memory[~valid] = 0.0
-            self.memory = memory.clamp(-5.0, 5.0)
+        valid_error = error[valid]
+        num_valid = valid_error.shape[0]
+        loss = valid_error.square().sum(dim = -1).mean().item()
 
-        return loss.item()
+        # exact gradient of mean_valid ||delta - m @ W^T||^2 w.r.t. m
+        grad = (-2.0 / num_valid) * (error @ self.weights)
+        updated = memory - self.lr * grad.clamp(-1.0, 1.0)
+        updated[~valid] = 0.0
+        updated.clamp_(-5.0, 5.0)
+
+        if exists(indices):
+            self.memory[indices] = updated
+        else:
+            self.memory.copy_(updated)
+
+        return loss
 
 
 class BaldwinNEAT(NEAT):
     """NEAT with `[x, m]` as controller input.
 
-    `ttt=False` freezes `m` at zero: same input shape, no lifetime adaptation.
+    `ttt = False` freezes `m` at zero: same input shape, no lifetime adaptation.
     """
 
     def __init__(
         self,
-        *dims,
+        *dims: int,
         pop_size: int,
         num_memory: int = 4,
         memory_lr: float = 0.05,
@@ -144,13 +162,14 @@ class BaldwinNEAT(NEAT):
         self.memory.set_ttt(enabled)
         return self
 
-    def observe_transition(self, obs, next_obs, dones = None):
-        return self.memory.update(obs, next_obs, dones = dones)
+    def observe_transition(self, obs, next_obs, dones = None, indices = None):
+        return self.memory.update(obs, next_obs, dones = dones, indices = indices)
 
     def forward(self, state, *args, **kwargs):
         state = self.memory.observe(state)
         return super().forward(state, *args, **kwargs)
 
     def single_forward(self, index: int, state, *args, **kwargs):
-        state = self.memory.observe(state, indices = [index])
-        return super().single_forward(index, state, *args, **kwargs)
+        resolved = self._resolve_index(index)
+        state = self.memory.observe(state, indices = [resolved])
+        return super().single_forward(resolved, state, *args, **kwargs)

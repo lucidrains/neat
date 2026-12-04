@@ -305,7 +305,7 @@ def train(
         pbar.set_description(f'C: {mean_complexity:.1f} | N: {nodes} E: {edges} | fitness: max {max_fit:.2f} | mean {mean_fit:.2f}')
 
         if divisible_by(gen + 1, record_every):
-            record_agent_(0)
+            record_agent_(population.champion_index)
             num_recorded += 1
 
         if divisible_by(gen + 1, save_population_every):

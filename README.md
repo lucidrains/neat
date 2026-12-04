@@ -117,6 +117,7 @@ $ uv run train_bc_cartpole.py
     note    = {Best Paper: Digital Entertainment and Arts},
     url     = {http://www.cs.utexas.edu/users/ai-lab?schrum:gecco2014},
     year    = {2014}
+}
 ```
 
 ```bibtex
